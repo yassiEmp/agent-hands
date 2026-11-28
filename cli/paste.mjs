@@ -14,6 +14,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { sleep, lognormal } from './motion.mjs';
+import { borrowLinux } from './desktop.mjs';
 
 // A person types a sentence and pastes a document. 300 characters is about a
 // minute of typing at speed 1.
@@ -26,20 +27,35 @@ export async function insertText(cdp, text, speed) {
   return { chars: [...text].length, ms: Date.now() - t0, method: 'paste' };
 }
 
-const CTRL = { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17 };
+// Ctrl+V, or Cmd+V on macOS. CDP key events on macOS do not run editing
+// shortcuts on their own, so the keydown also names the command.
+const MAC = process.platform === 'darwin';
+const MOD = MAC
+  ? { key: 'Meta', code: 'MetaLeft', windowsVirtualKeyCode: 91, nativeVirtualKeyCode: 91 }
+  : { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17 };
+const MODBIT = MAC ? 4 : 2;
 const V = { key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86 };
 
 export async function clipboardPaste(cdp, text, speed) {
   const t0 = Date.now();
-  const clip = await borrowClipboard(text);
+  let clip;
+  try {
+    clip = await borrowClipboard(text);
+  } catch (e) {
+    // Linux with no clipboard tool (or no display): the dictation-style insert
+    // still lands the text, just as insertText rather than insertFromPaste.
+    if (process.platform === 'linux') return { ...(await insertText(cdp, text, speed)), note: e.message };
+    throw e;
+  }
   try {
     await sleep(lognormal(260, 0.4, 700) / speed);
-    await cdp.send('Input.dispatchKeyEvent', { ...CTRL, type: 'rawKeyDown', modifiers: 2 });
+    await cdp.send('Input.dispatchKeyEvent', { ...MOD, type: 'rawKeyDown', modifiers: MODBIT });
     await sleep(lognormal(80, 0.3, 200) / speed);
-    await cdp.send('Input.dispatchKeyEvent', { ...V, type: 'rawKeyDown', modifiers: 2 });
+    await cdp.send('Input.dispatchKeyEvent', { ...V, type: 'rawKeyDown', modifiers: MODBIT,
+      ...(MAC ? { commands: ['paste'] } : {}) });
     await sleep(lognormal(70, 0.35, 200) / speed);
-    await cdp.send('Input.dispatchKeyEvent', { ...V, type: 'keyUp', modifiers: 2 });
-    await cdp.send('Input.dispatchKeyEvent', { ...CTRL, type: 'keyUp', modifiers: 0 });
+    await cdp.send('Input.dispatchKeyEvent', { ...V, type: 'keyUp', modifiers: MODBIT });
+    await cdp.send('Input.dispatchKeyEvent', { ...MOD, type: 'keyUp', modifiers: 0 });
     await cdp.evaluate('0');                             // the paste has run once this answers
   } finally {
     await clip.giveBack();
@@ -68,9 +84,7 @@ const HELPER = [
 
 function borrowClipboard(text) {
   if (process.platform === 'darwin') return borrowMac(text);
-  if (process.platform !== 'win32') {
-    throw Object.assign(new Error('a rich-editor paste needs Windows or macOS here. Use --keys.'), { code: 'EUSAGE' });
-  }
+  if (process.platform !== 'win32') return borrowLinux(text);
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
     Buffer.from(HELPER, 'utf16le').toString('base64')], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   const lines = [];

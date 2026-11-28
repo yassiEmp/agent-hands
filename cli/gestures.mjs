@@ -123,9 +123,13 @@ export async function dragTo(cdp, session, from, to, width, speed) {
 // Select the field's whole contents so the next keystroke replaces it.
 // Without this, callers resort to dozens of ArrowRight + Backspace presses,
 // one process each.
+// macOS: Ctrl+A is the Emacs "line start" binding there, not select-all, so it
+// is Cmd+A. CDP key events on macOS do not run editing shortcuts on their own,
+// so the keydown also names the command, as Puppeteer does.
+export const MAC = process.platform === 'darwin';
 export async function selectAll(cdp) {
-  const base = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2 };
-  cdp.fire('Input.dispatchKeyEvent', { ...base, type: 'rawKeyDown' });
+  const base = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: MAC ? 4 : 2 };
+  cdp.fire('Input.dispatchKeyEvent', { ...base, type: 'rawKeyDown', ...(MAC ? { commands: ['selectAll'] } : {}) });
   await sleep(lognormal(60, 0.3, 160));
   cdp.fire('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
   await sleep(lognormal(90, 0.35, 250));
@@ -175,7 +179,19 @@ export const KEYS = {
   ArrowRight: { code: 'ArrowRight', key: 'ArrowRight', vk: 39 },
 };
 
-const MODIFIERS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, shift: 8 };
+// "Mod" is the platform's shortcut key: Cmd on macOS, Ctrl elsewhere.
+const MODIFIERS = { alt: 1, option: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, command: 4, shift: 8,
+  mod: process.platform === 'darwin' ? 4 : 2 };
+
+// macOS editing shortcuts. CDP key events there do not run them by themselves
+// (the menu, not the key, owns the command), so the keydown names the command.
+const MAC_COMMANDS = { a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo' };
+function macCommands(k) {
+  if (process.platform !== 'darwin' || !(k.modifiers & 4)) return null;
+  const ch = String(k.key).toLowerCase();
+  if (ch === 'z' && (k.modifiers & 8)) return ['redo'];
+  return MAC_COMMANDS[ch] ? [MAC_COMMANDS[ch]] : null;
+}
 const PUNCT = { ' ': ['Space', 32], '/': ['Slash', 191], '.': ['Period', 190], ',': ['Comma', 188],
   '-': ['Minus', 189], '=': ['Equal', 187], ';': ['Semicolon', 186], "'": ['Quote', 222],
   '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220], '`': ['Backquote', 192] };
@@ -213,10 +229,12 @@ export async function pressKey(cdp, name, speed) {
   }
   // Text is inserted on the char event. With Ctrl or Alt held the key is a
   // command, and sending text would insert a letter as well.
-  const inserts = k.text && !(k.modifiers & 3);
+  // Cmd is a command key too on macOS.
+  const inserts = k.text && !(k.modifiers & (MAC ? 7 : 3));
   const base = { key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk, modifiers: k.modifiers };
+  const commands = macCommands(k);
   await sleep(lognormal(140, 0.4, 400) / speed); // humans pause before committing
-  cdp.fire('Input.dispatchKeyEvent', { ...base, type: inserts ? 'keyDown' : 'rawKeyDown' });
+  cdp.fire('Input.dispatchKeyEvent', { ...base, type: inserts ? 'keyDown' : 'rawKeyDown', ...(commands ? { commands } : {}) });
   if (inserts) cdp.fire('Input.dispatchKeyEvent', { ...base, type: 'char', text: k.text, unmodifiedText: k.text });
   await sleep(lognormal(70, 0.35, 200) / speed);
   cdp.fire('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });

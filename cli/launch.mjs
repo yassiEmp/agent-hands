@@ -27,6 +27,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
 import { readPortFile } from './cdp.mjs';
+import { whichSync } from './env.mjs';
 
 const EXES = {
   win32: {
@@ -42,18 +43,39 @@ const EXES = {
     chrome: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
     brave: ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'],
     chromium: ['/Applications/Chromium.app/Contents/MacOS/Chromium'],
+    vivaldi: ['/Applications/Vivaldi.app/Contents/MacOS/Vivaldi'],
   },
   linux: {
-    edge: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
-    chrome: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'],
-    brave: ['/usr/bin/brave-browser'],
-    chromium: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
+    edge: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable', '/opt/microsoft/msedge/msedge'],
+    chrome: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome'],
+    brave: ['/usr/bin/brave-browser', '/usr/bin/brave-browser-stable', '/opt/brave.com/brave/brave', '/snap/bin/brave'],
+    chromium: ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'],
+    vivaldi: ['/usr/bin/vivaldi', '/usr/bin/vivaldi-stable', '/opt/vivaldi/vivaldi'],
   },
+};
+
+// Names to try on PATH when no known path exists: distro packages, Nix, Homebrew.
+const PATH_NAMES = {
+  edge: ['microsoft-edge', 'microsoft-edge-stable', 'msedge'],
+  chrome: ['google-chrome', 'google-chrome-stable', 'chrome'],
+  brave: ['brave-browser', 'brave'],
+  chromium: ['chromium', 'chromium-browser'],
+  vivaldi: ['vivaldi', 'vivaldi-stable'],
 };
 
 export function findExe(name) {
   const table = EXES[process.platform] || EXES.linux;
   for (const p of table[name] || []) if (fs.existsSync(p)) return p;
+  // An app dragged into ~/Applications instead of /Applications.
+  if (process.platform === 'darwin') {
+    for (const p of table[name] || []) {
+      const mine = path.join(os.homedir(), p);
+      if (fs.existsSync(mine)) return mine;
+    }
+  }
+  if (process.platform !== 'win32') {
+    for (const n of PATH_NAMES[name] || []) { const hit = whichSync(n); if (hit) return hit; }
+  }
   return null;
 }
 
@@ -131,7 +153,9 @@ export async function launch({ url, browser, exe: exeFlag, profile, port = 0, wa
       `    pid ${holders.join(', ')}`,
       '  A crashed or force-killed browser leaves these behind, and the new window',
       '  is handed to them so no port opens. Close them:',
-      `    powershell -NoProfile -Command \"Stop-Process -Id ${holders.join(',')} -Force\"`,
+      process.platform === 'win32'
+        ? `    powershell -NoProfile -Command \"Stop-Process -Id ${holders.join(',')} -Force\"`
+        : `    kill ${holders.join(' ')}`,
       '  If a retry then fails the same way, the profile itself is damaged - each',
       '  attempt leaves a new orphan. Use another profile:',
       '    agent-hands launch <url> --profile <name>');
@@ -152,15 +176,14 @@ export async function launch({ url, browser, exe: exeFlag, profile, port = 0, wa
 // Which processes still hold this user-data-dir? Only called on the failure
 // path, so the ~800ms WMI cost does not matter. The path goes through the
 // environment, not the script text, so a profile name with a space or a quote
-// cannot break the query. Windows only; elsewhere the caller falls back to the
-// generic message.
+// cannot break the query. macOS and Linux read `ps` instead (posixHolders).
 // Matched as the whole flag plus the whole path, then a delimiter. A bare
 // substring test would match a sibling profile whose name merely starts the
 // same way, and the message this feeds tells the caller to Stop-Process.
 const HOLDERS_PS = "$d = \"--user-data-dir=\" + $env:AH_PROFILE_DIR.ToLower(); $sp = $d + [string][char]32; $cut = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$env:AH_SINCE_MS).LocalDateTime; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CreationDate -lt $cut } | ForEach-Object { $c = $_.CommandLine.ToLower().Replace([string][char]34, ''); if ($c.Contains($sp) -or $c.EndsWith($d)) { $_.ProcessId } }";
 
 function profileHolders(dir, since) {
-  if (process.platform !== 'win32') return [];
+  if (process.platform !== 'win32') return posixHolders(dir, since);
   try {
     const out = execFileSync('powershell', ['-NoProfile', '-Command', HOLDERS_PS], {
       encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
@@ -169,4 +192,41 @@ function profileHolders(dir, since) {
     return out.split(new RegExp("\\r?\\n"))
       .map(l => l.trim()).filter(l => /^[0-9]+$/.test(l));
   } catch { return []; }
+}
+
+// macOS and Linux: every process whose command line carries this exact
+// --user-data-dir, started before `since`. `ps -o etime` is the one age column
+// both systems print the same way: [[dd-]hh:]mm:ss.
+export function posixHolders(dir, since, psOut = null) {
+  let out = psOut;
+  if (out === null) {
+    try {
+      out = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'etime=', '-o', 'args='], {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024,
+      });
+    } catch { return []; }
+  }
+  const flag = '--user-data-dir=' + dir;
+  const ageLimit = (Date.now() - since) / 1000;
+  const pids = [];
+  for (const line of out.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(\S+)\s+(.*)$/);
+    if (!m) continue;
+    const args = m[3].replace(/"/g, '');
+    const at = args.indexOf(flag);
+    if (at < 0) continue;
+    const next = args[at + flag.length];
+    if (next !== undefined && next !== ' ') continue;     // a sibling profile with a longer name
+    if (etimeSeconds(m[2]) <= ageLimit) continue;          // started by this very attempt
+    if (Number(m[1]) === process.pid) continue;
+    pids.push(m[1]);
+  }
+  return pids;
+}
+
+export function etimeSeconds(t) {
+  const [days, rest] = t.includes('-') ? t.split('-') : ['0', t];
+  const parts = rest.split(':').map(Number);
+  while (parts.length < 3) parts.unshift(0);
+  return Number(days) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2];
 }

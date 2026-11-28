@@ -3,3 +3,4 @@ package-lock.json
 *.tgz
 .evidence-port
 .frame-*.png
+__pycache__/

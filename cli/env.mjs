@@ -8,6 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { NODE_MIN } from './require-node.mjs';
 
 export function nodeCheck(version = process.versions.node) {
@@ -63,12 +64,68 @@ export async function probeEnvironment() {
         without: 'login --window refuses and says why',
         install: 'pip install agent-win',
       },
+      ...desktopTools(),
       'agent-browser': {
         found: Boolean(agentBrowser), how: agentBrowser, optional: true, windowsOnly: false,
         unlocks: 'pooled throwaway sessions (--session)',
         without: 'agent-hands launch <url>, --browser <name> or --cdp <port>',
         install: 'npm i -g agent-browser',
       },
+    },
+  };
+}
+
+// The OS helpers the desktop features use outside Windows. Clicks, typing and
+// reading the page are pure CDP and need none of these.
+function desktopTools() {
+  const has = n => whichSync(n);
+  if (process.platform === 'darwin') {
+    return {
+      osascript: {
+        found: Boolean(has('osascript')), how: has('osascript'), optional: true,
+        unlocks: 'sign-in notifications and raising the browser; auto-allow of the debugging prompt ' +
+          '(needs your terminal in Privacy & Security > Accessibility)',
+        without: 'you bring the browser forward and click Allow yourself',
+        install: 'ships with macOS',
+      },
+    };
+  }
+  if (process.platform !== 'linux') return {};
+  const wayland = Boolean(process.env.WAYLAND_DISPLAY) || process.env.XDG_SESSION_TYPE === 'wayland';
+  const clip = wayland && has('wl-copy') ? 'wl-copy' : has('xclip') ? 'xclip' : has('xsel') ? 'xsel' : null;
+  const win = has('wmctrl') || has('xdotool');
+  const gi = (() => {
+    try {
+      execFileSync('python3', ['-c', 'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi'],
+        { stdio: 'ignore', timeout: 4000 });
+      return 'python3 gi Atspi';
+    } catch { return null; }
+  })();
+  return {
+    clipboard: {
+      found: Boolean(clip), how: clip, optional: true,
+      unlocks: 'rich-editor paste (a real Ctrl+V) for long text',
+      without: 'long text goes in with Input.insertText, or use --keys',
+      install: wayland ? 'sudo apt install wl-clipboard' : 'sudo apt install xclip',
+    },
+    'window tools': {
+      found: Boolean(win && has('xprintidle')), how: [has('wmctrl') ? 'wmctrl' : has('xdotool') ? 'xdotool' : null,
+        has('xprintidle') ? 'xprintidle' : null].filter(Boolean).join(' + ') || null, optional: true,
+      unlocks: 'raising the browser when a sign-in needs you (X11)',
+      without: 'a notification only; bring the window forward yourself',
+      install: 'sudo apt install wmctrl xprintidle',
+    },
+    'notify-send': {
+      found: Boolean(has('notify-send')), how: has('notify-send'), optional: true,
+      unlocks: 'a desktop notification when a sign-in needs you',
+      without: 'the agent prints the message only',
+      install: 'sudo apt install libnotify-bin',
+    },
+    'at-spi': {
+      found: Boolean(gi), how: gi, optional: true,
+      unlocks: 'auto-allow of the browser\'s remote-debugging prompt (desktop accessibility must be on)',
+      without: 'you click Allow once per browser run',
+      install: 'sudo apt install python3-gi gir1.2-atspi-2.0',
     },
   };
 }

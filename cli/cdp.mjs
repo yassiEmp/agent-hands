@@ -69,8 +69,9 @@ export function browserDir(name) {
   const rel = table[name];
   if (!rel) return null;
   const dir = path.join(userDataRoot(), ...rel.split('/'));
-  // Windows and macOS append "User Data"; Linux uses the directory itself.
-  return process.platform === 'linux' ? dir : path.join(dir, 'User Data');
+  // Only Windows appends "User Data". macOS and Linux use the directory itself:
+  // ~/Library/Application Support/Google/Chrome, ~/.config/google-chrome.
+  return process.platform === 'win32' ? path.join(dir, 'User Data') : dir;
 }
 
 // work -> main, work-2 -> main-2, matching the agent-browser profile pool.

@@ -24,6 +24,11 @@
 // debugging or deny the connection. So an unknown language refuses to click and prints what it
 // saw, which is recoverable; a wrong click is not.
 //
+// macOS and Linux. approve-mac.js (JXA through osascript, needs the Accessibility permission for
+// the terminal) and approve-linux.py (AT-SPI, needs python3-gi and desktop accessibility on) apply
+// the same structural rule: a small browser dialog, three or more buttons, exactly one "Allow".
+// Both are untested against the real prompt as of 0.22.0 and degrade to "click it yourself".
+//
 // LIMITATION. The modal names no requester, so this approves ANY pending debugging prompt. Do not
 // run it while a connection you did not start is waiting.
 
@@ -65,6 +70,15 @@ function prepare() {
 function report(line, log, seen) {
   let e;
   try { e = JSON.parse(line); } catch { return; }
+  if (e.ev === 'error') {
+    if (seen.has('error')) return;
+    seen.add('error');
+    if (e.reason === 'accessibility') {
+      log?.('the browser prompt cannot be clicked for you: allow your terminal in System Settings > ' +
+            'Privacy & Security > Accessibility. Click "Allow" in the browser now.');
+    }
+    return;                                              // no-atspi: silent, Linux without the bus
+  }
   if (e.ev === 'clicked') {
     log?.(`approving the browser prompt (${e.process} "${e.name}")`);
     return;
@@ -79,23 +93,31 @@ function report(line, log, seen) {
 
 // Watch for the modal until `signal` aborts — that is, until the socket opens or the caller gives
 // up. Returns nothing: the socket is the real result, this is a side effect on the desktop.
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function spawnApprover() {
+  const env = { ...process.env, AGENT_HANDS_ALLOW: ALLOW.join('\n'), AGENT_HANDS_PARENT_PID: String(process.pid) };
+  const opts = { env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true };
+  if (process.platform === 'win32') {
+    const { command, dll } = prepare();
+    return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', command],
+      { ...opts, env: { ...env, AGENT_HANDS_DLL: dll } });
+  }
+  if (process.platform === 'darwin') {
+    return spawn('osascript', ['-l', 'JavaScript', path.join(HERE, 'approve-mac.js')], opts);
+  }
+  // Linux: AT-SPI lives on the session bus. No bus, nothing to talk to.
+  if (!process.env.DBUS_SESSION_BUS_ADDRESS && !process.env.XDG_RUNTIME_DIR) return null;
+  return spawn('python3', [path.join(HERE, 'approve-linux.py')], opts);
+}
+
 export function approveWhilePending(signal, log) {
-  if (process.env.AGENT_HANDS_NO_APPROVE || process.platform !== 'win32') return;
+  if (process.env.AGENT_HANDS_NO_APPROVE) return;
   if (signal?.aborted) return;
   let child;
   try {
-    const { command, dll } = prepare();
-    child = spawn('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
-        env: {
-          ...process.env,
-          AGENT_HANDS_DLL: dll,
-          AGENT_HANDS_ALLOW: ALLOW.join('\n'),
-          AGENT_HANDS_PARENT_PID: String(process.pid),
-        },
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-      });
+    child = spawnApprover();
+    if (!child) return;
   } catch {
     log?.('could not start the approver, so the browser prompt cannot be clicked for you. ' +
           'Click "Allow" in the browser now.');
@@ -113,8 +135,8 @@ export function approveWhilePending(signal, log) {
     }
   });
   // Silence here is the worst outcome: the connect hangs and nothing says why.
-  child.on('error', () => log?.('could not start the approver (powershell.exe). ' +
-                                'Click "Allow" in the browser now.'));
+  child.on('error', () => log?.(`could not start the approver (${process.platform === 'win32' ? 'powershell.exe'
+    : process.platform === 'darwin' ? 'osascript' : 'python3'}). Click "Allow" in the browser now.`));
   // Kill only. The click that opened the socket was written just before, and the pipe still holds
   // it: destroying stdout here would drop the line the audit log needs.
   signal?.addEventListener?.('abort', () => child.kill(), { once: true });
