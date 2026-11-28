@@ -1,0 +1,52 @@
+# End-to-end on a real Chrome, on Linux (Xvfb + a window manager) and macOS.
+# scripts/e2e.mjs launches the runner's Chrome, drives a local page with the real CLI, pastes
+# through the OS clipboard, and runs the summon desktop helpers.
+
+name: test
+
+on:
+  push:
+    branches: [main, macos-linux]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Linux desktop tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox wmctrl xdotool xprintidle xclip libnotify-bin
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          which google-chrome && google-chrome --version
+
+      - name: e2e (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 1
+          export DISPLAY=:99
+          openbox &
+          sleep 1
+          node scripts/e2e.mjs --browser chrome
+
+      - name: e2e (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ls "/Applications/Google Chrome.app/Contents/MacOS/"
+          node scripts/e2e.mjs --browser chrome
