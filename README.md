@@ -113,6 +113,42 @@ agent-hands snapshot --cdp <port>          # see the page, get @e1 @e2
 agent-hands click --ref @e1 --cdp <port>   # act on what you saw: "Learn more"
 ```
 
+## macOS, Linux and Windows
+
+Everything that happens inside the page (snapshot, click, fill, type, press,
+scroll, open, wait, login over CDP) is pure CDP and works the same on all
+three. The desktop extras use what each OS offers:
+
+| Feature | Windows | macOS | Linux |
+|---|---|---|---|
+| Click, type, fill, snapshot, handoff | yes | yes | yes |
+| Shortcuts (`press Mod+a`, select-all in `fill`) | Ctrl | Cmd (`commands` sent, so editing shortcuts run) | Ctrl |
+| Long text into rich editors (real paste) | built in | `pbcopy`, built in | `xclip`/`xsel` (X11) or `wl-clipboard` (Wayland); without one, `Input.insertText` |
+| Sign-in: notification + raise the window once you stop typing | toast, flash, raise | notification, raise (`ioreg` idle clock) | `notify-send`, urgency hint, raise with `wmctrl`/`xdotool` + `xprintidle` (X11); Wayland: notification only |
+| Auto-click the "Allow remote debugging" prompt | yes | needs Accessibility permission (best effort) | needs AT-SPI (best effort) |
+| `login --window` (OS accessibility lane) | with agent-win | no | no |
+
+`agent-hands doctor` lists which of these this machine has.
+
+**macOS setup.** Nothing to install for the basics. For the auto-click of the
+remote-debugging prompt, allow the app you run agent-hands from (Terminal,
+iTerm, VS Code, Cursor) in **System Settings > Privacy & Security >
+Accessibility**. Without it you click **Allow** once per browser run.
+
+**Linux setup (Debian/Ubuntu).**
+
+```bash
+sudo apt install xclip wmctrl xprintidle libnotify-bin    # X11
+sudo apt install wl-clipboard libnotify-bin               # Wayland
+sudo apt install python3-gi gir1.2-atspi-2.0              # optional: auto-click the prompt
+```
+
+The prompt auto-click also needs desktop accessibility on (GNOME: Settings >
+Accessibility, or `gsettings set org.gnome.desktop.interface
+toolkit-accessibility true`), then a browser restart. On Ubuntu 24.04 servers
+and CI, Chrome's sandbox needs
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+
 ## Commands
 
 ```
@@ -187,7 +223,8 @@ PowerShell, so there is nothing to install.
 
 If PowerShell cannot start, nothing breaks: the connect waits for you to click,
 and says so once rather than hanging silently. `AGENT_HANDS_NO_APPROVE=1`
-disables auto-approval outright. The auto-click is Windows only.
+disables auto-approval outright. On macOS (Accessibility permission) and Linux
+(AT-SPI) the same click is attempted, best effort; see the platform table above.
 
 That approver works in any UI language. It finds the dialog by Chromium's
 `MdTextButton` class, which is never translated, then picks the affirmative from

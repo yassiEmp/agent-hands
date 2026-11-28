@@ -137,8 +137,9 @@ export function linuxWindows(pid) {
   if (!hasX11()) return [];
   if (whichSync('wmctrl')) {
     const out = run('wmctrl', ['-lp']) || '';
-    return out.split('\n').map(l => l.match(/^(0x[0-9a-f]+)\s+-?\d+\s+(\d+)\s+\S+\s+(.*)$/i))
+    const found = out.split('\n').map(l => l.match(/^(0x[0-9a-f]+)\s+-?\d+\s+(\d+)\s+\S+\s+(.*)$/i))
       .filter(m => m && Number(m[2]) === Number(pid)).map(m => ({ id: m[1], title: m[3] }));
+    if (found.length) return found;                      // empty without a window manager
   }
   if (whichSync('xdotool')) {
     const ids = (run('xdotool', ['search', '--onlyvisible', '--pid', String(pid)]) || '').split('\n').filter(Boolean);
@@ -148,15 +149,25 @@ export function linuxWindows(pid) {
   return [];
 }
 
+// An EWMH window manager is running (wmctrl -m fails without one).
+const hasWM = () => whichSync('wmctrl') && run('wmctrl', ['-m']) !== null;
+
 export function linuxFlash(id) {
-  if (whichSync('wmctrl')) return run('wmctrl', ['-i', '-r', id, '-b', 'add,demands_attention']) !== null;
+  if (hasWM()) return run('wmctrl', ['-i', '-r', id, '-b', 'add,demands_attention']) !== null;
   if (whichSync('xdotool')) return run('xdotool', ['set_window', '--urgency', '1', id]) !== null;
   return false;
 }
 
+// wmctrl and `xdotool windowactivate` go through the window manager
+// (_NET_ACTIVE_WINDOW). With no EWMH window manager they fail, and a plain
+// raise + focus is the only thing left.
 export function linuxRaise(id) {
-  if (whichSync('wmctrl')) return run('wmctrl', ['-i', '-a', id]) !== null;
-  if (whichSync('xdotool')) return run('xdotool', ['windowactivate', id]) !== null;
+  // wmctrl exits 0 even when no window manager is there to act on it.
+  if (hasWM() && run('wmctrl', ['-i', '-a', id]) !== null) return true;
+  if (whichSync('xdotool')) {
+    if (run('xdotool', ['windowactivate', '--sync', id], { timeout: 3000 }) !== null) return true;
+    return run('xdotool', ['windowraise', id]) !== null && run('xdotool', ['windowfocus', '--sync', id], { timeout: 3000 }) !== null;
+  }
   return false;
 }
 

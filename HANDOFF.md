@@ -78,6 +78,45 @@ npm has 0.17.6, published 3 Oct 2026 by CI. Check with `npm view agent-hands ver
   and the two cases cannot be told apart from the page: a clean browser
   started by `launch` carries the same shim.
 
+## 0.22.0 (28 Nov 2026) — macOS and Linux
+
+The CDP lane was already cross-platform. What was Windows-only is now covered:
+
+1. **Rich-editor paste on Linux.** `cli/desktop.mjs` borrows the clipboard with
+   wl-clipboard (Wayland), xclip or xsel (X11), and gives the user's text back
+   only while the agent's text is still there, same as Windows. With no tool it
+   falls back to `Input.insertText` instead of refusing.
+2. **macOS shortcuts.** `fill` select-all used Ctrl+A, which on macOS is "line
+   start", so a fill appended instead of replacing. Now Cmd+A with
+   `commands: ['selectAll']`; the paste is Cmd+V with `commands: ['paste']`
+   (CDP key events on macOS do not run editing shortcuts without it). `press`
+   accepts `Mod+` (Cmd on macOS, Ctrl elsewhere) and sends the command for
+   Cmd+a/c/x/v/z.
+3. **macOS profile paths.** `--browser chrome` looked in
+   `~/Library/Application Support/Google/Chrome/User Data`, which does not
+   exist: only Windows appends `User Data`. Fixed in `browserDir`.
+4. **summon** (sign-in handoff): macOS notification via osascript, raise via
+   NSRunningApplication (falls back to `open -a`), idle clock from ioreg
+   HIDIdleTime. Linux: notify-send, urgency hint, raise via wmctrl (only when an
+   EWMH WM answers `wmctrl -m`; it exits 0 without one and does nothing) or
+   xdotool windowactivate, else windowraise + windowfocus --sync; idle from
+   xprintidle. No idle clock = no raise.
+5. **Approver** for the remote-debugging prompt: `approve-mac.js` (JXA, needs
+   Accessibility permission) and `approve-linux.py` (AT-SPI). Same structural
+   rule as Windows: small dialog, 3+ buttons, exactly one "Allow".
+6. **launch**: more Linux paths (/opt, snap) plus a PATH lookup, ~/Applications
+   on macOS, vivaldi; orphan-profile holders found with `ps` on macOS/Linux.
+7. **doctor** lists the Linux/macOS desktop helpers and how to install them.
+
+Verified 28 Nov 2026 on Linux (sandbox): the full CLI loop on Chromium
+(headless shell) via `scripts/e2e.mjs`; under Xvfb with no window manager:
+clipboard borrow/give-back with xclip, window lookup by pid, raise + focus
+(focus moved), and no raise while input kept arriving. NOT verified: a headed
+Chrome on Linux (real Ctrl+V into the page), anything on macOS, both
+approvers against the real prompt, the wmctrl/openbox path. `.github/workflows/test.yml`
+runs `scripts/e2e.mjs` on ubuntu + macOS runners, but Actions was locked by a
+GitHub billing issue on 28 Nov 2026, so it has not run yet.
+
 ## Fixed 15 Sep 2026, unreleased — a fresh machine could not start
 
 Reported by the owner: another developer installed the CLI and it did not run,
